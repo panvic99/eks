@@ -1,0 +1,56 @@
+name: Provision EKS and Install ArgoCD
+on:
+ workflow_dispatch: # Run manually
+
+permissions:
+  id-token: write   # This is required for requesting the JWT
+  contents: read    # This is required for actions/checkout
+
+jobs:
+  deploy-dev:
+    runs-on: ubuntu-latest
+    environment: dev
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::529166310744:role/awscdk_githubaction
+          role-session-name: GitHubActions-Dev
+          aws-region: ap-south-1
+      
+       # Install eksctl & kubectl
+      - name: Install tools
+        run: |
+          curl --silent --location "https://github.com/weaveworks/eksctl/releases/latest/download/eksctl_$(uname -s)_amd64.tar.gz" | tar xz -C /tmp
+          sudo mv /tmp/eksctl /usr/local/bin
+          curl -LO "https://dl.k8s.io/release/$(curl -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+          chmod +x kubectl && sudo mv kubectl /usr/local/bin
+      # Create EKS cluster
+      - name: Create EKS cluster
+        run: |
+          eksctl create cluster \
+            --name my-eks-cluster \
+            --region us-east-1 \
+            --nodes 2 \
+            --node-type t3.medium \
+            --managed
+      # Update kubeconfig
+      - name: Update kubeconfig
+        run: |
+          aws eks update-kubeconfig --name my-eks-cluster --region us-east-1
+      # Install ArgoCD
+      - name: Install ArgoCD
+        run: |
+          kubectl create namespace argocd || true
+          kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
+      # Wait for ArgoCD pods to be ready
+      - name: Wait for ArgoCD
+        run: |
+          kubectl rollout status deployment/argocd-server -n argocd --timeout=180s
+      # Get ArgoCD initial admin password
+      - name: Get ArgoCD admin password
+        run: |
+          echo "ArgoCD Admin Password:"
+          kubectl get secret argocd-initial-admin-secret -n argocd -o jsonpath="{.data.password}" | base64 --decode
